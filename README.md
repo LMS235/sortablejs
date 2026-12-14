@@ -14,7 +14,8 @@ README describes the fork.
 
 ## Requirements
 
-- DokuWiki 2022-07-31 "Igor" or newer (PHP 7.4 or newer), tested with 2026-07-14 "Mort"
+- DokuWiki 2026-07-14 "Mort" or newer (PHP 8.2 or newer); installations on older DokuWiki
+  versions keep the former sortablejs release
 - A current browser (Internet Explorer is not supported)
 
 ## Usage
@@ -135,6 +136,8 @@ Fixes from the issues and pull requests of the original repository:
 
 Further changes:
 
+- Requires DokuWiki 2026-07-14 "Mort" or newer; installations on older DokuWiki versions keep
+  the former sortablejs release
 - Security: options of the `<sortable>` tag are validated and escaped
 - Headers with colspan, `sumrow` with 10 or more rows, double initialization by `sorttable.reinit()`
 - Footnotes and section edits around `<sortable>` blocks

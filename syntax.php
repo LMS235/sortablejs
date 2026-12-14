@@ -17,6 +17,7 @@
  */
 
 use dokuwiki\Extension\SyntaxPlugin;
+use dokuwiki\Parsing\Handler;
 
 class syntax_plugin_sortablejs extends SyntaxPlugin
 {
@@ -65,13 +66,8 @@ class syntax_plugin_sortablejs extends SyntaxPlugin
         $this->Lexer->addExitPattern('</sortable>', 'plugin_sortablejs');
     }
 
-    /**
-     * Note: Doku_Handler is kept as type for compatibility with DokuWiki "Igor"
-     * (dokuwiki\Parsing\Handler does not exist there).
-     *
-     * @inheritdoc
-     */
-    public function handle($match, $state, $pos, Doku_Handler $handler)
+    /** @inheritdoc */
+    public function handle($match, $state, $pos, Handler $handler)
     {
         switch ($state) {
             case DOKU_LEXER_ENTER:
