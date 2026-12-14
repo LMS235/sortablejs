@@ -1,7 +1,7 @@
-base sortablejs
-author vaxquis
-email spamove@gmail.com
-date 2025-12-09
-name sortablejs
-desc Allow sorting tables by columns
-url https://github.com/FyiurAmron/sortablejs
+base   sortablejs
+author vaxquis (fork by Florian Lamml)
+email  info@florian-lamml.de
+date   2026-12-14
+name   sortablejs
+desc   Allow sorting tables by columns
+url    https://github.com/LMS235/sortablejs
