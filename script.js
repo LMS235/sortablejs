@@ -5,464 +5,586 @@
  (see https://github.com/FyiurAmron/sortablejs/graphs/contributors for more details).
  Maintainers:
  2007-2016 oiv (Otto Vainio at otto@valjakko.net)
- 2016-? vaxquis AKA FyiurAmron (spamove@gmail.com)
+ 2016-2025 vaxquis AKA FyiurAmron (spamove@gmail.com)
+ Fork: Florian Lamml
+
+ The options of <sortable ...> are passed as classes of the wrapping div (see syntax.php):
+   sort<n>, sortr<n>      initial (reverse) sort by column n
+   col_<n>_<type>         type of the n-th header cell: alpha, numeric, date, ipaddr or nosort
+   sortbottom_<n>         keep the last n rows at the bottom (moved into a tfoot)
+   threephase             third click restores the original order
+
+ Public API (global): sorttable.init(), sorttable.reinit(), sorttable.makeSortable(table),
+ sorttable.makeSortableDiv(div). Tables are only initialized once.
  */
 
-var stIsIE = /*@cc_on!@*/false;
-//var tableid = 0;
+(function () {
+    'use strict';
 
-var sorttable = {
-    reinit: function () {
-        arguments.callee.done = true;
+    var CLASS_SORTED = 'sorttable_sorted';
+    var CLASS_REVERSE = 'sorttable_sorted_reverse';
+    var CLASS_NOSORT = 'sorttable_nosort';
+    // types that can be forced with col_<n>_<type>
+    var FORCED_TYPES = {alpha: true, numeric: true, date: true, ipaddr: true};
 
-        if ( !document.createElement || !document.getElementsByTagName ) {
-            return;
-        }
+    var IP_REGEX = /^([01]?\d\d?|2[0-4]\d|25[0-5])\.([01]?\d\d?|2[0-4]\d|25[0-5])\.([01]?\d\d?|2[0-4]\d|25[0-5])\.([01]?\d\d?|2[0-4]\d|25[0-5])$/;
+    var NUMBER_REGEX = /^[\-+]?.?\d*[\d,.]?\d+.?$/;
+    // d.m.yyyy, d/m/yyyy, d-m-yyyy (day first unless the column can only be month first)
+    var DMY_REGEX = /^(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{4})$/;
 
-        var elems = document.getElementsByTagName( "table" );
-        var elem;
-        for( var i = 0; i < elems.length; i++ ) {
-            elem = elems[i];
-            if ( jQuery(elem).hasClass("sortable") ) {
-                sorttable.makeSortable( elem );
-            }
-        }
-        elems = document.getElementsByTagName( "div" );
-        for( var i = 0; i < elems.length; i++ ) {
-            elem = elems[i];
-            if ( jQuery(elem).hasClass("sortable") ) {
-                sorttable.makeSortableDiv( elem );
-            }
-        }
-    },
-    init: function () {
-        if ( arguments.callee.done ) {
-            return;
-        }
-        sorttable.reinit();
-    },
-    makeSortableDiv: function ( div ) {
-        var childTables = div.getElementsByTagName( "table" );
-        var elem;
-        for( var i = 0; i < childTables.length; i++ ) {
-            elem = childTables[i];
-            var colid = div.className;
-            var patt1 = /\bcol_\d+_[a-z]+/gi;
-            var overs = [];
-            if ( colid.search( patt1 ) !== -1 ) {
-                var overrides = colid.match( patt1 );
-                for( var i = 0; i < overrides.length; i++ ) {
-                    var entry = overrides[i];
-                    if ( entry !== "" ) {
-                        try {
-                            var tmp = entry.split( "_" );
-                            var ind = tmp[1];
-                            var val = tmp[2];
-                            overs[ind] = val;
-                        } catch( e ) {
-                        }
-                    }
-                }
-                colid = colid.replace( patt1, '' );
-            }
-            var patt2 = /\bsortbottom_?\d?/gi;
-            var bottoms = 0;
-            if ( colid.search( patt2 ) !== -1 ) {
-                var bs = colid.match( patt2 );
-                try {
-                    var tmp = bs[0].split( "_" );
-                    //var ind = tmp[1];
-                    var val = 1;
-                    if ( tmp.length > 1 ) {
-                        val = tmp[1];
-                    }
-                    bottoms = val;
-                } catch( e ) {
+    var collator = window.Intl && Intl.Collator ? new Intl.Collator() : null;
+    var groupedNumberRegex = createGroupedNumberRegex();
+
+    /**
+     * Matches numbers with the digit group separator of the page language, e.g. 1,000,000 or
+     * 1,234.56 (en) and 1.234,56 (de). Only "," and "." are handled, other separators (spaces)
+     * are removed anyway when a number is parsed.
+     *
+     * @returns {RegExp|null}
+     */
+    function createGroupedNumberRegex() {
+        var group = '';
+        try {
+            var parts = new Intl.NumberFormat(document.documentElement.lang || undefined).formatToParts(1000000);
+            for (var i = 0; i < parts.length; i++) {
+                if (parts[i].type === 'group') {
+                    group = parts[i].value;
                 }
             }
-            var patt2ph = /\bthreephase/gi;
-            var ph2 = true;
-            if ( colid.search( patt2ph ) !== -1 ) {
-                ph2 = false;
-            }
+        } catch (e) {
+            return null;
+        }
+        if (group !== ',' && group !== '.') {
+            return null;
+        }
+        var decimal = group === ',' ? '\\.' : ',';
+        return new RegExp(
+            '(^|[^\\d.,])([1-9]\\d{0,2}(?:\\' + group + '\\d{3})+)(?:' + decimal + '(\\d+))?(?![\\d.,])',
+            'g'
+        );
+    }
 
-            sorttable.makeSortable( elem, overs, bottoms, ph2 );
-            var pattdefault = /\bsortr?\d\d?/gi;
-            if ( colid.search( pattdefault ) !== -1 ) {
-                var mi = colid.match( pattdefault );
-                colid = mi[0].replace( 'sort', '' );
-                if ( colid !== '' ) {
-                    colid = colid.trim();
-                }
-                var revs = false;
-                if ( colid.search( /\br/ ) !== -1 ) {
-                    revs = true;
-                    colid = colid.replace( 'r', '' );
-                }
-                sorttable.defaultSort( elem, colid, revs );
-            }
+    /**
+     * Removes digit group separators of the page language, e.g. "1,234.56" -> "1234.56" (en).
+     * Ambiguous numbers like "1,5" or "0,125" are not changed.
+     *
+     * @param {string} text
+     * @returns {string}
+     */
+    function removeGroupSeparators(text) {
+        if (!groupedNumberRegex) {
+            return text;
         }
-    },
-    defaultSort: function ( table, colid, revs ) {
-        var havetHead = table.tHead;
-        var sindex = 1;
-        if ( havetHead ) {
-            sindex = 0;
-        }
-        var theadrow = table.rows[0].cells;
-        colid--;
-        var colname = "col" + colid;
-        // remove sorttable_sorted classes
-        var thiscell = false;
-        for( var i = 0; i < theadrow.length; i++ ) {
-            var cell = theadrow[i];
-            var colclass = cell.className;
-            var classname = colclass.split( " " );
-            if ( classname[0] === colname ) {
-                thiscell = cell;
-            }
-        }
-        if ( thiscell === false ) {
-            return;
-        }
-        // build an array to sort. This is a Schwartzian transform thing,
-        // i.e., we "decorate" each row with the actual sort key,
-        // sort based on the sort keys, and then put the rows back in order
-        // which is a lot faster because you only do getInnerText once per row
-        var row_array = [];
-        var col = thiscell.sorttable_columnindex;
-        var rows = thiscell.sorttable_tbody.rows;
-        for( var j = sindex; j < rows.length; j++ ) {
-            row_array[row_array.length] = [sorttable.getInnerText( rows[j].cells[col] ), rows[j]];
-        }
-        /* If you want a stable sort, uncomment the following line */
-        //sorttable.shaker_sort(row_array, this.sorttable_sortfunction);
-        /* and comment out this one */
-        row_array.sort( thiscell.sorttable_sortfunction );
+        return text.replace(groupedNumberRegex, function (match, before, integer, fraction) {
+            return before + integer.replace(/[,.]/g, '') + (fraction ? '.' + fraction : '');
+        });
+    }
 
-        var tb = thiscell.sorttable_tbody;
-        for( var jj = 0; jj < row_array.length; jj++ ) {
-            tb.appendChild( row_array[jj][1] );
-        }
+    /**
+     * @param {string} text
+     * @returns {boolean}
+     */
+    function isNumber(text) {
+        return NUMBER_REGEX.test(removeGroupSeparators(text));
+    }
 
-        if ( revs ) {
-            sorttable.reverse( thiscell.sorttable_tbody, sindex );
-            jQuery(thiscell).addClass( "sorttable_sorted_reverse" );
-        } else {
-            jQuery(thiscell).addClass( "sorttable_sorted" );
+    /**
+     * Units and other characters are ignored, "," and "." are decimal separators
+     * unless they are digit group separators of the page language.
+     *
+     * @param {string} text
+     * @returns {number} -Infinity for empty cells, -Number.MAX_VALUE for text without number
+     */
+    function numberKey(text) {
+        if (text === '') {
+            return Number.NEGATIVE_INFINITY;
         }
-    },
-    makeSortable: function ( table, overrides, bottoms, ph2 ) {
-        // Sorttable v1 put rows with a class of "sortbottom" at the bottom (as
-        // "total" rows, for example). This is B&R, since what you're supposed
-        // to do is put them in a tfoot. So, if there are sortbottom rows,
-        // for backwards compatibility, move them to tfoot (creating it if needed).
+        var number = parseFloat(removeGroupSeparators(text).replace(',', '.').replace(/[^0-9.\-]/g, ''));
+        return isNaN(number) ? -Number.MAX_VALUE : number;
+    }
 
-        var sortbottomrows = [];
-        if ( bottoms > 0 ) {
-            var frombottom = table.rows.length - bottoms;
-            for( var i = table.rows.length - 1; i >= frombottom; i-- ) {
-                sortbottomrows[sortbottomrows.length] = table.rows[i];
-            }
-            if ( sortbottomrows ) {
-                var tfo;
-                if ( table.tFoot === null ) {
-                    // table doesn't have a tfoot. Create one.
-                    tfo = document.createElement( 'tfoot' );
-                    table.appendChild( tfo );
-                }
-                for( var ii = sortbottomrows.length - 1; ii >= 0; ii-- ) {
-                    tfo.appendChild( sortbottomrows[ii] );
-                }
-                //delete sortbottomrows;
+    /**
+     * @param {string} text
+     * @returns {number}
+     */
+    function ipKey(text) {
+        var parts = text.split('.', 4);
+        var number = parts[0] * 0x1000000 + parts[1] * 0x10000 + parts[2] * 0x100 + parts[3] * 1;
+        return isNaN(number) ? Number.NEGATIVE_INFINITY : number;
+    }
+
+    /**
+     * Returns a function that converts the texts of a date column to timestamps.
+     * d.m.yyyy style dates are read day first; month first only if a date of the column
+     * can not be day first (e.g. 02/25/2008) and none can not be month first.
+     *
+     * @param {string[]} texts all texts of the column
+     * @returns {function(string): number}
+     */
+    function dateKeyFunction(texts) {
+        var dayFirst = false;
+        var monthFirst = false;
+        for (var i = 0; i < texts.length; i++) {
+            var match = DMY_REGEX.exec(texts[i]);
+            if (match) {
+                dayFirst = dayFirst || match[1] > 12;
+                monthFirst = monthFirst || match[2] > 12;
             }
         }
-        // work through each column and calculate its type
-        var havetHead = table.tHead;
-        var sindex = 1;
-        if ( havetHead ) {
-            sindex = 0;
-        }
-        var headrow = table.rows[0].cells;
+        monthFirst = monthFirst && !dayFirst;
 
-        for( var i = 0; i < headrow.length; i++ ) {
-            // manually override the type with a sorttable_type attribute
-            var colOptions = "";
-            if ( overrides[i + 1] )
-            {
-                colOptions = overrides[i + 1];
+        return function (text) {
+            var match = DMY_REGEX.exec(text);
+            var date;
+            if (match) {
+                date = monthFirst
+                    ? new Date(match[3], match[1] - 1, match[2])
+                    : new Date(match[3], match[2] - 1, match[1]);
+            } else {
+                date = new Date(text);
             }
-            if ( colOptions.match( /\bnosort\b/ ) ) {
-                jQuery(headrow[i]).addClass("sorttable_nosort");
-            } else { // skip this col
-                var mtch = colOptions.match( /\b[a-z0-9]+\b/ );
-                var override;
-                if ( mtch ) {
-                    override = mtch[0];
-                }
-                if ( mtch && typeof sorttable["sort_" + override] === 'function' ) {
-                    headrow[i].sorttable_sortfunction = sorttable["sort_" + override];
-                } else {
-                    headrow[i].sorttable_sortfunction = sorttable.guessType( table, i );
-                }
+            var time = date.getTime();
+            return isNaN(time) ? Number.NEGATIVE_INFINITY : time;
+        };
+    }
 
-             // make it clickable to sort
-                headrow[i].sorttable_columnindex = i;
-                headrow[i].sorttable_tbody = table.tBodies[0];
-                headrow[i].sindex = sindex;
-
-                jQuery( headrow[i] ).click( function () {
-                    var theadrow = this.parentNode;
-                    var jqt = jQuery( this );
-                    if ( jqt.hasClass( "sorttable_sorted" ) ) {
-                        // if we're already sorted by this column, just reverse the table
-                        sorttable.reverse( this.sorttable_tbody, this.sindex );
-                        jqt.removeClass( "sorttable_sorted" );
-                        jqt.addClass( "sorttable_sorted_reverse" );
-                        return;
-                    }
-                    if ( jqt.hasClass( "sorttable_sorted_reverse" ) ) {
-                        if ( !ph2 ) {
-                            sorttable.original_order( this.sorttable_tbody, this.sindex );
-                            var list = theadrow.childNodes;
-                            for( var i = 0; i < list.length; i++ ) {
-                                var cell = list[i];
-                                if ( cell.nodeType === 1 ) { // an element
-                                    var cc = jQuery( cell );
-                                    cc.removeClass( "sorttable_sorted" );
-                                    cc.removeClass( "sorttable_sorted_reverse" );
-                                }
-                            }
-                            return;
-                        } else {
-                            // if we're already sorted by this column in reverse, just re-reverse the table
-                            sorttable.reverse( this.sorttable_tbody, this.sindex );
-                            jqt.removeClass( "sorttable_sorted_reverse" );
-                            jqt.addClass( "sorttable_sorted" );
-                            return;
-                        }
-                    }
-
-                    // remove sorttable_sorted classes
-                    var list = theadrow.childNodes;
-                    for( var i = 0; i < list.length; i++ ) {
-                        var cell = list[i];
-                        if ( cell.nodeType === 1 ) { // an element
-                            var cc = jQuery( cell );
-                            cc.removeClass( "sorttable_sorted" );
-                            cc.removeClass( "sorttable_sorted_reverse" );
-                        }
-                    }
-                    jqt.addClass( "sorttable_sorted" );
-
-                    // build an array to sort. This is a Schwartzian transform thing,
-                    // i.e., we "decorate" each row with the actual sort key,
-                    // sort based on the sort keys, and then put the rows back in order
-                    // which is a lot faster because you only do getInnerText once per row
-                    var row_array = [];
-                    var col = this.sorttable_columnindex;
-                    var rows = this.sorttable_tbody.rows;
-                    sindex = this.sindex;
-                    for( var j = sindex; j < rows.length; j++ ) {
-                        row_array[row_array.length] = [sorttable.getInnerText( rows[j].cells[col] ), rows[j]];
-                    }
-                    /* If you want a stable sort, uncomment the following line */
-                    //sorttable.shaker_sort(row_array, this.sorttable_sortfunction);
-                    /* and comment out this one */
-                    row_array.sort( this.sorttable_sortfunction );
-
-                    var tb = this.sorttable_tbody;
-                    for( var j3 = 0; j3 < row_array.length; j3++ ) {
-                        tb.appendChild( row_array[j3][1] );
-                    }
-
-                    //delete row_array;
-                } );
-            }
-        }
-    },
-    guessType: function ( table, column ) {
-        // guess the type of a column based on its first non-blank row
+    /**
+     * Guesses the type of a column from all non-empty texts (majority wins)
+     *
+     * @param {string[]} texts
+     * @returns {string} alpha, numeric, ipaddr or date
+     */
+    function guessType(texts) {
         var textCnt = 0;
         var numCnt = 0;
         var dateCnt = 0;
         var ipCnt = 0;
 
-        for( var i = 0; i < table.tBodies[0].rows.length; i++ ) {
-            var text = sorttable.getInnerText( table.tBodies[0].rows[i].cells[column] );
-            if ( text !== "" ) {
-                if ( text.match( /^([01]?\d\d?|2[0-4]\d|25[0-5])\.([01]?\d\d?|2[0-4]\d|25[0-5])\.([01]?\d\d?|2[0-4]\d|25[0-5])\.([01]?\d\d?|2[0-4]\d|25[0-5])$/ ) ) {
-                    ipCnt++;
-                } else if ( text.match( /^[\-\+]?.?\d*[\d,.]?\d+.?$/ ) ) {
-                    numCnt++;
-                } else if ( !isNaN( new Date( text ).getTime() ) ) {
-                    dateCnt++;
-                } else { // not a date (nor IP nor number)
-                    textCnt++;
-                }
+        for (var i = 0; i < texts.length; i++) {
+            var text = texts[i];
+            if (text === '') {
+                continue;
+            }
+            if (IP_REGEX.test(text)) {
+                ipCnt++;
+            } else if (isNumber(text)) {
+                numCnt++;
+            } else if (DMY_REGEX.test(text) || !isNaN(new Date(text).getTime())) {
+                dateCnt++;
+            } else {
+                textCnt++;
             }
         }
-        if ( textCnt > numCnt && textCnt > ipCnt && textCnt > dateCnt )
-            return sorttable.sort_alpha;
-        if ( numCnt > ipCnt && numCnt > dateCnt )
-            return sorttable.sort_numeric;
-        if ( ipCnt > dateCnt )
-            return sorttable.sort_ipaddr;
-        return sorttable.sort_date;
-    },
-    getInnerText: function ( node ) {
-        // gets the text we want to use for sorting for a cell.
-        // strips leading and trailing whitespace.
-        // this is *not* a generic getInnerText function; it's special to sorttable.
-        // for example, you can override the cell text with a customkey attribute.
-        // it also gets .value for <input> fields.
-        if ( !node ) {
-            return '';
+        if (textCnt > numCnt && textCnt > ipCnt && textCnt > dateCnt) {
+            return 'alpha';
         }
-        var hasInputs = ( typeof node.getElementsByTagName === "function" ) &&
-                node.getElementsByTagName( "input" ).length;
-        if ( node.getAttribute( "sorttable_customkey" ) !== null ) {
-            return node.getAttribute( "sorttable_customkey" );
-        } else if ( typeof node.textContent !== "undefined" && !hasInputs ) {
-            return node.textContent.replace( /^\s+|\s+$/g, '' );
-        } else if ( typeof node.innerText !== "undefined" && !hasInputs ) {
-            return node.innerText.replace( /^\s+|\s+$/g, '' );
-        } else if ( typeof node.text !== "undefined" && !hasInputs ) {
-            return node.text.replace( /^\s+|\s+$/g, '' );
-        } else {
-            switch ( node.nodeType ) {
-                case 3:
-                    return ( node.nodeName.toLowerCase() === "input" ) ? node.value.replace( /^\s+|\s+$/g, '' ) : '';
-                case 4:
-                    return node.nodeValue.replace( /^\s+|\s+$/g, '' );
-                case 1:
-                case 11:
-                    var innerText = '';
-                    for( var i = 0; i < node.childNodes.length; i++ ) {
-                        innerText += sorttable.getInnerText( node.childNodes[i] );
-                    }
-                    return innerText.replace( /^\s+|\s+$/g, '' );
-                default:
-                    return '';
-            }
+        if (numCnt > ipCnt && numCnt > dateCnt) {
+            return 'numeric';
         }
-    },
-    reverse: function ( tbody, sindex ) {
-        // reverse the rows in a tbody
-        var newrows = [];
-        for( var i = sindex; i < tbody.rows.length; i++ ) {
-            newrows[newrows.length] = tbody.rows[i];
+        if (ipCnt > dateCnt) {
+            return 'ipaddr';
         }
-        for( var i = newrows.length - 1; i >= 0; i-- ) {
-            tbody.appendChild( newrows[i] );
-        }
-        //delete newrows;
-    },
-    original_order: function ( tbody, isindex ) {
-        // build an array to sort. This is a Schwartzian transform thing,
-        // i.e., we "decorate" each row with the actual sort key,
-        // sort based on the sort keys, and then put the rows back in order
-        // which is a lot faster because you only do getInnerText once per row
-        var row_array = [];
-        var rows = tbody.rows;
-        var sindex = isindex;
-        for( var j = sindex; j < rows.length; j++ ) {
-            row_array[row_array.length] = [rows[j].className, rows[j]];
-        }
-        /* If you want a stable sort, uncomment the following line */
-        //sorttable.shaker_sort(row_array, this.sorttable_sortfunction);
-        /* and comment out this one */
-        row_array.sort( sorttable.sort_alpha );
-
-        var tb = tbody;
-        for( var j3 = 0; j3 < row_array.length; j3++ ) {
-            tb.appendChild( row_array[j3][1] );
-        }
-
-        //delete row_array;
-    },
-    /* sort functions
-     each sort function takes two parameters, a and b
-     you are comparing a[0] and b[0] */
-    sort_ipaddr: function ( a, b ) {
-        var aa = a[0].split( ".", 4 );
-        var bb = b[0].split( ".", 4 );
-        var resulta = aa[0] * 0x1000000 + aa[1] * 0x10000 + aa[2] * 0x100 + aa[3] * 1;
-        var resultb = bb[0] * 0x1000000 + bb[1] * 0x10000 + bb[2] * 0x100 + bb[3] * 1;
-        return resulta - resultb;
-    },
-    sort_numeric: function ( a, b ) {
-        if ( a[0] === "" ) {
-            return -1;
-        }
-        if ( b[0] === "" ) {
-            return 1;
-        }
-        var aa = parseFloat( a[0].replace( ",", "." ).replace( /[^0-9.\-]/g, "" ) );
-        if ( isNaN( aa ) ) {
-            aa = Number.NEGATIVE_INFINITY;
-        }
-        var bb = parseFloat( b[0].replace( ",", "." ).replace( /[^0-9.\-]/g, "" ) );
-        if ( isNaN( bb ) ) {
-            bb = Number.NEGATIVE_INFINITY;
-        }
-        return aa - bb;
-    },
-    sort_alpha: function ( a, b ) {
-        return a[0].localeCompare( b[0] );
-    },
-    sort_date: function ( a, b ) {
-        function parseDate( dateStr ) {
-            return /^(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{4})$/.test( dateStr )
-                ? new Date( RegExp.$3, RegExp.$2 - 1, RegExp.$1 )
-                : new Date( dateStr );
-        }
-        return parseDate( a[0] ) - parseDate( b[0] );
-    },
-    shaker_sort: function ( list, comp_func ) {
-        // A stable sort function to allow multi-level sorting of data
-        // see: http://en.wikipedia.org/wiki/Cocktail_sort
-        // thanks to Joseph Nahmias
-        var b = 0;
-        var t = list.length - 1;
-        var swap = true;
-        var q;
-
-        while( swap ) {
-            swap = false;
-            for( var i = b; i < t; ++i ) {
-                if ( comp_func( list[i], list[i + 1] ) > 0 ) {
-                    q = list[i];
-                    list[i] = list[i + 1];
-                    list[i + 1] = q;
-                    swap = true;
-                }
-            } // for
-            t--;
-
-            if ( !swap ) {
-                break;
-            }
-
-            for( var i = t; i > b; --i ) {
-                if ( comp_func( list[i], list[i - 1] ) < 0 ) {
-                    q = list[i];
-                    list[i] = list[i - 1];
-                    list[i - 1] = q;
-                    swap = true;
-                }
-            } // for
-            b++;
-
-        } // while(swap)
+        return 'date';
     }
 
-};
+    /**
+     * @param {string} type alpha, numeric, ipaddr or date
+     * @param {string[]} texts all texts of the column
+     * @returns {{key: function(string), compare: function(*, *): number}}
+     */
+    function sorterFor(type, texts) {
+        switch (type) {
+            case 'numeric':
+                return {key: numberKey, compare: compareNumbers};
+            case 'ipaddr':
+                return {key: ipKey, compare: compareNumbers};
+            case 'date':
+                return {key: dateKeyFunction(texts), compare: compareNumbers};
+            default:
+                return {key: String, compare: collator ? collator.compare : compareStrings};
+        }
+    }
 
-if ( typeof ( window.addEvent ) !== "undefined" ) {
-    window.addEvent( window, "load", sorttable.init );
-} else {
-    jQuery( function () {
+    function compareNumbers(a, b) {
+        return a < b ? -1 : (a > b ? 1 : 0);
+    }
+
+    function compareStrings(a, b) {
+        return a.localeCompare(b);
+    }
+
+    /**
+     * Text used for sorting a cell: the attribute sorttable_customkey if set, otherwise the
+     * text content including the values of text inputs (checkboxes and radio buttons are ignored)
+     *
+     * @param {HTMLTableCellElement|undefined} cell
+     * @returns {string}
+     */
+    function getInnerText(cell) {
+        if (!cell) {
+            return '';
+        }
+        var customKey = cell.getAttribute('sorttable_customkey');
+        if (customKey !== null) {
+            return customKey;
+        }
+        if (!cell.getElementsByTagName('input').length) {
+            return cell.textContent.trim();
+        }
+        return collectText(cell).trim();
+    }
+
+    /**
+     * @param {Node} node
+     * @returns {string}
+     */
+    function collectText(node) {
+        if (node.nodeType === 3 || node.nodeType === 4) {
+            return node.nodeValue;
+        }
+        if (node.nodeName === 'INPUT') {
+            return node.type === 'checkbox' || node.type === 'radio' ? '' : node.value;
+        }
+        var text = '';
+        for (var child = node.firstChild; child; child = child.nextSibling) {
+            text += collectText(child);
+        }
+        return text;
+    }
+
+    /**
+     * Returns the cell of a row that covers the given column, taking colspans into account
+     *
+     * @param {HTMLTableRowElement} row
+     * @param {number} column zero based
+     * @returns {HTMLTableCellElement|undefined}
+     */
+    function cellAt(row, column) {
+        var position = 0;
+        for (var i = 0; i < row.cells.length; i++) {
+            position += row.cells[i].colSpan || 1;
+            if (position > column) {
+                return row.cells[i];
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Moves rows to the end of a table section in the given order. The section is detached
+     * meanwhile, so the document is changed only twice instead of once per row.
+     *
+     * @param {HTMLTableSectionElement} section
+     * @param {HTMLTableRowElement[]} rows
+     */
+    function appendRows(section, rows) {
+        var parent = section.parentNode;
+        var next = section.nextSibling;
+        parent.removeChild(section);
+        for (var i = 0; i < rows.length; i++) {
+            section.appendChild(rows[i]);
+        }
+        parent.insertBefore(section, next);
+    }
+
+    /**
+     * @param {Object} state
+     * @returns {HTMLTableRowElement[]} the rows to sort
+     */
+    function dataRows(state) {
+        return Array.prototype.slice.call(state.tbody.rows, state.firstRow);
+    }
+
+    /**
+     * Sorts the data rows of a table ascending by a column
+     *
+     * @param {Object} state
+     * @param {number} column zero based column (colspans counted)
+     * @param {string|undefined} type forced type, guessed from the content if not set
+     */
+    function sortByColumn(state, column, type) {
+        var rows = dataRows(state);
+        var texts = [];
+        for (var i = 0; i < rows.length; i++) {
+            texts.push(getInnerText(cellAt(rows[i], column)));
+        }
+        var sorter = sorterFor(type || guessType(texts), texts);
+
+        // decorate - sort - undecorate: every key is computed only once
+        var items = [];
+        for (var j = 0; j < rows.length; j++) {
+            items.push({key: sorter.key(texts[j]), index: j});
+        }
+        items.sort(function (a, b) {
+            return sorter.compare(a.key, b.key) || a.index - b.index;
+        });
+
+        var sorted = [];
+        for (var k = 0; k < items.length; k++) {
+            sorted.push(rows[items[k].index]);
+        }
+        appendRows(state.tbody, sorted);
+    }
+
+    /**
+     * @param {Object} state
+     */
+    function reverseRows(state) {
+        appendRows(state.tbody, dataRows(state).reverse());
+    }
+
+    /**
+     * @param {Object} state
+     */
+    function clearSortClasses(state) {
+        if (!state.headerRow) {
+            return;
+        }
+        for (var i = 0; i < state.headerRow.cells.length; i++) {
+            state.headerRow.cells[i].classList.remove(CLASS_SORTED, CLASS_REVERSE);
+        }
+    }
+
+    /**
+     * Click on a header cell: sort, reverse or (3phase) restore the original order
+     *
+     * @param {Object} state
+     * @param {HTMLTableCellElement} cell
+     */
+    function onHeaderClick(state, cell) {
+        var classes = cell.classList;
+        if (classes.contains(CLASS_SORTED)) {
+            reverseRows(state);
+            classes.remove(CLASS_SORTED);
+            classes.add(CLASS_REVERSE);
+            return;
+        }
+        if (classes.contains(CLASS_REVERSE)) {
+            if (state.threePhase) {
+                appendRows(state.tbody, state.originalRows);
+                clearSortClasses(state);
+            } else {
+                reverseRows(state);
+                classes.remove(CLASS_REVERSE);
+                classes.add(CLASS_SORTED);
+            }
+            return;
+        }
+        var column = state.columns[cell.cellIndex];
+        sortByColumn(state, column.position, column.type);
+        clearSortClasses(state);
+        classes.add(CLASS_SORTED);
+    }
+
+    /**
+     * Reads the options from the classes of the wrapping div
+     *
+     * @param {string} className
+     * @returns {Object}
+     */
+    function parseOptions(className) {
+        var options = {types: [], bottoms: 0, threePhase: /\bthreephase\b/.test(className), defaultSort: null};
+        var typeRegex = /\bcol_(\d+)_([a-z]+)/gi;
+        var match;
+        while ((match = typeRegex.exec(className)) !== null) {
+            options.types[match[1]] = match[2];
+        }
+        match = /\bsortbottom(?:_(\d+))?\b/.exec(className);
+        if (match) {
+            options.bottoms = match[1] === undefined ? 1 : parseInt(match[1], 10);
+        }
+        match = /\bsort(r?)(\d+)\b/.exec(className);
+        if (match) {
+            options.defaultSort = {column: parseInt(match[2], 10), reverse: match[1] === 'r'};
+        }
+        return options;
+    }
+
+    /**
+     * Moves the last rows into a tfoot, so they stay at the bottom
+     *
+     * @param {HTMLTableElement} table
+     * @param {Object} state
+     * @param {number} count
+     */
+    function moveBottomRows(table, state, count) {
+        var rows = dataRows(state).slice(-count);
+        if (rows.length) {
+            appendRows(table.tFoot || table.createTFoot(), rows);
+        }
+    }
+
+    /**
+     * Sorts initially by a column (sort<n>, sortr<n>)
+     *
+     * @param {Object} state
+     * @param {{column: number, reverse: boolean}} defaultSort column is one based
+     */
+    function applyDefaultSort(state, defaultSort) {
+        var cell = null;
+        var position = defaultSort.column - 1;
+        var type;
+        if (state.headerRow) {
+            // the header cell with the DokuWiki class col<n-1>
+            for (var i = 0; i < state.headerRow.cells.length; i++) {
+                if (state.headerRow.cells[i].classList.contains('col' + position)) {
+                    cell = state.headerRow.cells[i];
+                }
+            }
+            if (!cell || !state.columns[cell.cellIndex]) {
+                return;
+            }
+            position = state.columns[cell.cellIndex].position;
+            type = state.columns[cell.cellIndex].type;
+        } else {
+            if (position < 0) {
+                return;
+            }
+            type = FORCED_TYPES[state.types[defaultSort.column]] ? state.types[defaultSort.column] : undefined;
+        }
+
+        sortByColumn(state, position, type);
+        if (defaultSort.reverse) {
+            reverseRows(state);
+        }
+        if (cell) {
+            cell.classList.add(defaultSort.reverse ? CLASS_REVERSE : CLASS_SORTED);
+        }
+    }
+
+    /**
+     * @param {HTMLTableRowElement} row
+     * @returns {boolean} true if all cells are header cells
+     */
+    function isHeaderRow(row) {
+        if (!row.cells.length) {
+            return false;
+        }
+        for (var i = 0; i < row.cells.length; i++) {
+            if (row.cells[i].nodeName !== 'TH') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    var sorttable = {
+        /**
+         * Initializes all sortable tables of the page (once)
+         */
+        init: function () {
+            if (sorttable.done) {
+                return;
+            }
+            sorttable.reinit();
+        },
+
+        /**
+         * Initializes all sortable tables that are not initialized yet,
+         * e.g. after content was loaded dynamically
+         */
+        reinit: function () {
+            sorttable.done = true;
+            var i;
+            var tables = document.querySelectorAll('table.sortable');
+            for (i = 0; i < tables.length; i++) {
+                sorttable.makeSortable(tables[i]);
+            }
+            var divs = document.querySelectorAll('div.sortable');
+            for (i = 0; i < divs.length; i++) {
+                sorttable.makeSortableDiv(divs[i]);
+            }
+        },
+
+        /**
+         * Makes all tables inside a <sortable> div sortable, with the options of the div
+         *
+         * @param {HTMLElement} div
+         */
+        makeSortableDiv: function (div) {
+            var options = parseOptions(div.className);
+            var tables = div.getElementsByTagName('table');
+            // copy, the live collection could change while the tables are modified
+            tables = Array.prototype.slice.call(tables);
+            for (var i = 0; i < tables.length; i++) {
+                sorttable.makeSortable(tables[i], options);
+            }
+        },
+
+        /**
+         * Makes a table sortable by clicking on the cells of its first header row
+         *
+         * @param {HTMLTableElement} table
+         * @param {Object} [options] see parseOptions()
+         */
+        makeSortable: function (table, options) {
+            if (table.sorttableState || !table.tBodies.length || !table.rows.length) {
+                return;
+            }
+            options = options || parseOptions('');
+
+            var tbody = table.tBodies[0];
+            var headerRow = null;
+            var firstRow = 0;
+            if (table.tHead && table.tHead.rows.length) {
+                headerRow = table.tHead.rows[0];
+            } else if (isHeaderRow(table.rows[0])) {
+                // header without thead: the first row of the tbody stays in place
+                headerRow = table.rows[0];
+                firstRow = headerRow.parentNode === tbody ? 1 : 0;
+            }
+            // without header row all rows are sorted, only the initial sort is possible
+
+            var state = {
+                tbody: tbody,
+                headerRow: headerRow,
+                firstRow: firstRow,
+                threePhase: options.threePhase,
+                types: options.types,
+                columns: [],
+                originalRows: []
+            };
+            table.sorttableState = state;
+
+            if (options.bottoms > 0) {
+                moveBottomRows(table, state, options.bottoms);
+            }
+            state.originalRows = dataRows(state);
+
+            if (headerRow) {
+                var position = 0;
+                for (var i = 0; i < headerRow.cells.length; i++) {
+                    var cell = headerRow.cells[i];
+                    // column types count the header cells, starting with 1
+                    var type = options.types[i + 1];
+                    if (type === 'nosort') {
+                        cell.classList.add(CLASS_NOSORT);
+                    } else {
+                        state.columns[i] = {position: position, type: FORCED_TYPES[type] ? type : undefined};
+                    }
+                    position += cell.colSpan || 1;
+                }
+
+                // one listener per table instead of one per header cell
+                table.addEventListener('click', function (event) {
+                    var target = event.target.closest('th, td');
+                    if (target && target.parentNode === headerRow && state.columns[target.cellIndex]) {
+                        onHeaderClick(state, target);
+                    }
+                });
+            }
+
+            if (options.defaultSort) {
+                applyDefaultSort(state, options.defaultSort);
+            }
+        }
+    };
+
+    window.sorttable = sorttable;
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', sorttable.init);
+    } else {
         sorttable.init();
-    } );
-}
+    }
+})();
